@@ -207,6 +207,13 @@ The API encryption key is also used to encrypt OTA updates, so no separate OTA p
 
 The configuration has the correct units, icons and device classes to make integration with energy dashboards easy.
 
+### Detecting a powered-off inverter
+
+When the inverter is powered off or stops answering on RS485, ESPHome keeps the last value it read, so the sensors appear frozen rather than unavailable. To make this visible, each inverter has an **Online** connectivity sensor. It turns off after a few failed reads (roughly 15-20 seconds) and back on when the inverter responds again. While offline, Running State Description shows `Offline`, a warning is logged, and polling slows down.
+
+Use the Online entity in a Home Assistant automation to get a notification, or to hide stale readings in dashboards. This needs a recent ESPHome release that supports the `on_online` and `on_offline` triggers.
+
+* Online (diagnostic; see below)
 * Running State
 * Running State Description
 * Fault Message 1

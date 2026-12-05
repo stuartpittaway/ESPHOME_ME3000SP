@@ -14,6 +14,34 @@ modbus_controller:
     modbus_id: modbus1
     setup_priority: -10
     update_interval: 5s
+    # Once the inverter stops answering (e.g. powered off) the controller
+    # marks it offline after repeated failed reads. Sensor values would
+    # otherwise freeze silently, so surface it via the "Online" entity.
+    max_cmd_retries: 3
+    offline_skip_updates: 5   # poll less often while offline
+    on_offline:
+      then:
+        - binary_sensor.template.publish:
+            id: ${id_prefix}_online
+            state: false
+        - text_sensor.template.publish:
+            id: ${id_prefix}_state_description
+            state: "Offline"
+        - logger.log:
+            level: WARN
+            format: "Inverter ${modbus_address} is not responding"
+    on_online:
+      then:
+        - binary_sensor.template.publish:
+            id: ${id_prefix}_online
+            state: true
+
+binary_sensor:
+  - platform: template
+    name: "${name_prefix}Online"
+    id: ${id_prefix}_online
+    device_class: connectivity
+    entity_category: diagnostic
 
 sensor:
   - platform: modbus_controller
