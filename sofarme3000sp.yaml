@@ -7,7 +7,7 @@ esp8266:
 
 # Enable logging
 logger:
-    level: DEBUG
+    level: WARN
     baud_rate: 0
     hardware_uart: UART1
 
