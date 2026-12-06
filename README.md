@@ -209,9 +209,9 @@ The configuration has the correct units, icons and device classes to make integr
 
 ### Detecting a powered-off inverter
 
-When the inverter is powered off or stops answering on RS485, ESPHome keeps the last value it read, so the sensors appear frozen rather than unavailable. To make this visible, each inverter has an **Online** connectivity sensor. It turns off after a few failed reads (roughly 15-20 seconds) and back on when the inverter responds again. While offline, Running State Description shows `Offline`, a warning is logged, and polling slows down.
+When the inverter is powered off or stops answering on RS485, ESPHome would normally keep the last value it read, so the sensors appear frozen. To make this visible, each inverter has an **Online** connectivity sensor. A watchdog turns it off when no read has succeeded for 20 seconds, and back on as soon as the inverter answers again. While offline, all the modbus sensors become unknown (not stale), Running State Description shows `Offline`, and a warning is logged.
 
-Use the Online entity in a Home Assistant automation to get a notification, or to hide stale readings in dashboards. This needs a recent ESPHome release that supports the `on_online` and `on_offline` triggers.
+Use the Online entity in a Home Assistant automation to get a notification, or to hide stale readings in dashboards.
 
 * Online (diagnostic; see below)
 * Running State

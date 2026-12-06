@@ -14,27 +14,11 @@ modbus_controller:
     modbus_id: modbus1
     setup_priority: -10
     update_interval: 5s
-    # Once the inverter stops answering (e.g. powered off) the controller
-    # marks it offline after repeated failed reads. Sensor values would
-    # otherwise freeze silently, so surface it via the "Online" entity.
-    max_cmd_retries: 3
-    offline_skip_updates: 5   # poll less often while offline
-    on_offline:
-      then:
-        - binary_sensor.template.publish:
-            id: ${id_prefix}_online
-            state: false
-        - text_sensor.template.publish:
-            id: ${id_prefix}_state_description
-            state: "Offline"
-        - logger.log:
-            level: WARN
-            format: "Inverter ${modbus_address} is not responding"
-    on_online:
-      then:
-        - binary_sensor.template.publish:
-            id: ${id_prefix}_online
-            state: true
+
+globals:
+  - id: ${id_prefix}_last_ok
+    type: uint32_t
+    initial_value: '0'
 
 binary_sensor:
   - platform: template
@@ -55,6 +39,16 @@ sensor:
     id: ${id_prefix}_running_state
     on_value:
       then:
+       - lambda: |-
+           // Any successful read feeds the offline watchdog (see interval below)
+           id(${id_prefix}_last_ok) = millis();
+           if (!id(${id_prefix}_online).state) {
+             ESP_LOGI("sofar", "Inverter ${modbus_address} is responding again");
+             id(${id_prefix}_online).publish_state(true);
+             // A rebooted inverter forgets its passive-mode command and sits
+             // in standby, so put it back to Auto.
+             id(${id_prefix}_restore_auto).execute();
+           }
        - text_sensor.template.publish:
            id: ${id_prefix}_state_description
            state: !lambda |-
@@ -67,6 +61,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Fault Message 1"
+    id: ${id_prefix}_fault_message_1
     address: 0x0201
     register_type: "holding"
     value_type: U_WORD
@@ -75,6 +70,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Fault Message 2"
+    id: ${id_prefix}_fault_message_2
     address: 0x0202
     register_type: "holding"
     value_type: U_WORD
@@ -83,6 +79,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Fault Message 3"
+    id: ${id_prefix}_fault_message_3
     address: 0x0203
     register_type: "holding"
     value_type: U_WORD
@@ -91,6 +88,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Fault Message 4"
+    id: ${id_prefix}_fault_message_4
     address: 0x0204
     register_type: "holding"
     value_type: U_WORD
@@ -99,6 +97,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Fault Message 5"
+    id: ${id_prefix}_fault_message_5
     address: 0x0205
     register_type: "holding"
     value_type: U_WORD
@@ -107,6 +106,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Grid Voltage"
+    id: ${id_prefix}_grid_voltage
     address: 0x0206
     register_type: "holding"
     value_type: U_WORD
@@ -120,6 +120,7 @@ sensor:
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Grid Current"
     icon: "mdi:current-ac"
+    id: ${id_prefix}_grid_current
     address: 0x0207
     register_type: "holding"
     value_type: S_WORD
@@ -133,6 +134,7 @@ sensor:
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Grid Frequency"
     icon: "mdi:sine-wave"
+    id: ${id_prefix}_grid_frequency
     address: 0x020c
     register_type: "holding"
     value_type: U_WORD
@@ -146,6 +148,7 @@ sensor:
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Battery Power"
     icon: "mdi:battery-charging"
+    id: ${id_prefix}_battery_power
     address: 0x020d
     register_type: "holding"
     value_type: S_WORD
@@ -158,6 +161,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Battery Voltage"
+    id: ${id_prefix}_battery_voltage
     address: 0x020e
     register_type: "holding"
     value_type: U_WORD
@@ -170,6 +174,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Battery Current"
+    id: ${id_prefix}_battery_current
     address: 0x020f
     register_type: "holding"
     value_type: S_WORD
@@ -183,6 +188,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}State of Charge"
+    id: ${id_prefix}_state_of_charge
     address: 0x0210
     register_type: "holding"
     value_type: U_WORD
@@ -193,6 +199,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Battery Temperature"
+    id: ${id_prefix}_battery_temperature
     address: 0x0211
     register_type: "holding"
     value_type: S_WORD
@@ -204,6 +211,7 @@ sensor:
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Feed Power"
     icon: "mdi:transmission-tower"
+    id: ${id_prefix}_feed_power
     address: 0x0212
     register_type: "holding"
     value_type: S_WORD
@@ -217,6 +225,7 @@ sensor:
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Load Power"
     icon: "mdi:home-lightning-bolt"
+    id: ${id_prefix}_load_power
     address: 0x0213
     register_type: "holding"
     value_type: U_WORD
@@ -230,6 +239,7 @@ sensor:
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Input Output Power"
     icon: "mdi:swap-vertical"
+    id: ${id_prefix}_input_output_power
     address: 0x0214
     register_type: "holding"
     value_type: S_WORD
@@ -243,6 +253,7 @@ sensor:
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Generation Power"
     icon: "mdi:solar-power"
+    id: ${id_prefix}_generation_power
     address: 0x0215
     register_type: "holding"
     value_type: U_WORD
@@ -256,6 +267,7 @@ sensor:
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}EPS Voltage"
     icon: "mdi:home-battery"
+    id: ${id_prefix}_eps_voltage
     address: 0x0216
     register_type: "holding"
     value_type: U_WORD
@@ -269,6 +281,7 @@ sensor:
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}EPS Power"
     icon: "mdi:home-battery"
+    id: ${id_prefix}_eps_power
     address: 0x0217
     register_type: "holding"
     value_type: U_WORD
@@ -281,6 +294,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Energy Generation (Day)"
+    id: ${id_prefix}_energy_generation_day
     address: 0x0218
     register_type: "holding"
     value_type: U_WORD
@@ -294,6 +308,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Energy Export (Day)"
+    id: ${id_prefix}_energy_export_day
     address: 0x0219
     register_type: "holding"
     value_type: U_WORD
@@ -307,6 +322,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Energy Import (Day)"
+    id: ${id_prefix}_energy_import_day
     address: 0x021a
     register_type: "holding"
     value_type: U_WORD
@@ -322,6 +338,7 @@ sensor:
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Energy Consumption (Day)"
     icon: "mdi:home-lightning-bolt-outline"
+    id: ${id_prefix}_energy_consumption_day
     address: 0x021b
     register_type: "holding"
     value_type: U_WORD
@@ -336,6 +353,7 @@ sensor:
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Total generation"
     icon: "mdi:solar-power-variant"
+    id: ${id_prefix}_total_generation
     address: 0x021c
     register_type: "holding"
     value_type: U_DWORD
@@ -347,6 +365,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Total export"
+    id: ${id_prefix}_total_export
     address: 0x021e
     register_type: "holding"
     value_type: U_DWORD
@@ -359,6 +378,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Total import"
+    id: ${id_prefix}_total_import
     address: 0x0220
     register_type: "holding"
     value_type: U_DWORD
@@ -372,6 +392,7 @@ sensor:
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Total load consumption"
     icon: "mdi:home-lightning-bolt-outline"
+    id: ${id_prefix}_total_load_consumption
     address: 0x0222
     register_type: "holding"
     value_type: U_DWORD
@@ -383,6 +404,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Energy Battery Charge (Day)"
+    id: ${id_prefix}_energy_battery_charge_day
     address: 0x0224
     register_type: "holding"
     value_type: U_WORD
@@ -397,6 +419,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Energy Battery Discharged (Day)"
+    id: ${id_prefix}_energy_battery_discharged_day
     address: 0x0225
     register_type: "holding"
     value_type: U_WORD
@@ -411,6 +434,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Count Down Timer"
+    id: ${id_prefix}_count_down_timer
     address: 0x022a
     register_type: "holding"
     value_type: U_WORD
@@ -423,6 +447,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Inverter Alert Message"
+    id: ${id_prefix}_inverter_alert_message
     address: 0x022b
     register_type: "holding"
     value_type: U_WORD
@@ -455,6 +480,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Battery Cycles"
+    id: ${id_prefix}_battery_cycles
     address: 0x022c
     register_type: "holding"
     value_type: U_WORD
@@ -465,6 +491,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Inverter Temperature"
+    id: ${id_prefix}_inverter_temperature
     address: 0x0238
     register_type: "holding"
     value_type: S_WORD
@@ -476,6 +503,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Inverter Heat Sink Temperature"
+    id: ${id_prefix}_inverter_heat_sink_temperature
     address: 0x0239
     register_type: "holding"
     value_type: S_WORD
@@ -585,6 +613,16 @@ number:
                 power: !lambda "return (int) x;"
 
 script:
+  # Run when the inverter comes back online after being offline. Waits for the
+  # inverter to finish starting up, then selects Auto (which sends the command).
+  - id: ${id_prefix}_restore_auto
+    mode: single
+    then:
+      - delay: 10s
+      - select.set:
+          id: ${id_prefix}_battery_mode
+          option: "Auto"
+
   - id: ${id_prefix}_passive_command
     mode: queued
     parameters:
@@ -645,6 +683,57 @@ script:
 # Sofar2mqtt sends this heartbeat to keep the inverter awake while it is
 # being controlled. Its exact purpose is undocumented, so it is copied as-is.
 interval:
+  # Offline watchdog. ESPHome's modbus_controller on_offline trigger does not
+  # fire reliably, so mark the inverter offline ourselves when no read has
+  # succeeded for 20 s: Online turns off, the sensors become unknown instead
+  # of staying frozen at their last value, and a warning is logged.
+  - interval: 5s
+    then:
+      - lambda: |-
+          uint32_t now = millis();
+          if (id(${id_prefix}_last_ok) == 0) {   // grace period after boot
+            id(${id_prefix}_last_ok) = now;
+            return;
+          }
+          if (now - id(${id_prefix}_last_ok) > 20000 && id(${id_prefix}_online).state) {
+            ESP_LOGW("sofar", "Inverter ${modbus_address} is not responding");
+            id(${id_prefix}_online).publish_state(false);
+            id(${id_prefix}_state_description).publish_state("Offline");
+            id(${id_prefix}_fault_message_1).publish_state(NAN);
+            id(${id_prefix}_fault_message_2).publish_state(NAN);
+            id(${id_prefix}_fault_message_3).publish_state(NAN);
+            id(${id_prefix}_fault_message_4).publish_state(NAN);
+            id(${id_prefix}_fault_message_5).publish_state(NAN);
+            id(${id_prefix}_grid_voltage).publish_state(NAN);
+            id(${id_prefix}_grid_current).publish_state(NAN);
+            id(${id_prefix}_grid_frequency).publish_state(NAN);
+            id(${id_prefix}_battery_power).publish_state(NAN);
+            id(${id_prefix}_battery_voltage).publish_state(NAN);
+            id(${id_prefix}_battery_current).publish_state(NAN);
+            id(${id_prefix}_state_of_charge).publish_state(NAN);
+            id(${id_prefix}_battery_temperature).publish_state(NAN);
+            id(${id_prefix}_feed_power).publish_state(NAN);
+            id(${id_prefix}_load_power).publish_state(NAN);
+            id(${id_prefix}_input_output_power).publish_state(NAN);
+            id(${id_prefix}_generation_power).publish_state(NAN);
+            id(${id_prefix}_eps_voltage).publish_state(NAN);
+            id(${id_prefix}_eps_power).publish_state(NAN);
+            id(${id_prefix}_energy_generation_day).publish_state(NAN);
+            id(${id_prefix}_energy_export_day).publish_state(NAN);
+            id(${id_prefix}_energy_import_day).publish_state(NAN);
+            id(${id_prefix}_energy_consumption_day).publish_state(NAN);
+            id(${id_prefix}_total_generation).publish_state(NAN);
+            id(${id_prefix}_total_export).publish_state(NAN);
+            id(${id_prefix}_total_import).publish_state(NAN);
+            id(${id_prefix}_total_load_consumption).publish_state(NAN);
+            id(${id_prefix}_energy_battery_charge_day).publish_state(NAN);
+            id(${id_prefix}_energy_battery_discharged_day).publish_state(NAN);
+            id(${id_prefix}_count_down_timer).publish_state(NAN);
+            id(${id_prefix}_inverter_alert_message).publish_state(NAN);
+            id(${id_prefix}_battery_cycles).publish_state(NAN);
+            id(${id_prefix}_inverter_temperature).publish_state(NAN);
+            id(${id_prefix}_inverter_heat_sink_temperature).publish_state(NAN);
+          }
   - interval: 9s
     then:
       - modbus_client.send:
@@ -656,6 +745,11 @@ esphome:
   on_boot:
     - priority: -100
       then:
+        # Assume online at boot; the offline watchdog corrects this if the
+        # inverter isn't answering.
+        - binary_sensor.template.publish:
+            id: ${id_prefix}_online
+            state: true
         - delay: 15s
         - script.execute:
             id: ${id_prefix}_passive_command
