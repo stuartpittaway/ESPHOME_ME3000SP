@@ -209,9 +209,25 @@ The configuration has the correct units, icons and device classes to make integr
 
 ### Detecting a powered-off inverter
 
-When the inverter is powered off or stops answering on RS485, ESPHome would normally keep the last value it read, so the sensors appear frozen. To make this visible, each inverter has an **Online** connectivity sensor. A watchdog turns it off when no read has succeeded for 20 seconds, and back on as soon as the inverter answers again. While offline, all the modbus sensors become unknown (not stale), Running State Description shows `Offline`, and a warning is logged.
+When the inverter is powered off or stops answering on RS485, ESPHome would normally keep the last value it read, so the sensors appear frozen. To make this visible, each inverter has an **Online** connectivity sensor. A watchdog turns it off when no read has succeeded for 60 seconds, and back on as soon as the inverter answers again. While offline, all the modbus sensors become unknown (not stale), Running State Description shows `Offline`, a warning is logged, and polling slows to about once a minute so a hung inverter RS485 port gets a quiet bus to recover.
 
-Use the Online entity in a Home Assistant automation to get a notification, or to hide stale readings in dashboards.
+Some inverters' RS485 stack hangs after days of continuous polling, so live power values poll every 5 seconds and the rest every 30 seconds. The inverter has to be power-cycled to clear a hang that doesn't recover by itself, so it is worth being notified:
+
+```yaml
+alias: Sofar inverter offline
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.sofarme3000sp_online
+    to: "off"
+    for: "00:05:00"
+actions:
+  - action: notify.notify
+    data:
+      title: Sofar inverter not responding
+      message: No RS485 reply for 5 minutes. The inverter may need a power cycle.
+```
+
+Adjust the entity and notify service names to match your setup.
 
 * Online (diagnostic; see below)
 * Running State

@@ -13,7 +13,22 @@ modbus_controller:
     address: ${modbus_address}
     modbus_id: modbus1
     setup_priority: -10
+    # Slow controller: energy totals, temperatures, faults, voltages. The
+    # inverter's RS485 stack has been seen to hang after ~7 days of constant
+    # 5 s polling, so keep the bulk of the reads gentle.
+    update_interval: 30s
+    # While the inverter isn't answering, only poll every 4th cycle (~60 s)
+    # so a hung RS485 stack gets a quiet bus in which to recover.
+    offline_skip_updates: 3
+
+  # Fast controller: live power values and the running state (which also
+  # feeds the offline watchdog below, so keep its interval well under 60 s).
+  - id: ${id_prefix}_fast_controller
+    address: ${modbus_address}
+    modbus_id: modbus1
+    setup_priority: -10
     update_interval: 5s
+    offline_skip_updates: 3
 
 globals:
   - id: ${id_prefix}_last_ok
@@ -29,7 +44,7 @@ binary_sensor:
 
 sensor:
   - platform: modbus_controller
-    modbus_controller_id: ${id_prefix}_controller
+    modbus_controller_id: ${id_prefix}_fast_controller
     name: "${name_prefix}Running State"
     icon: "mdi:state-machine"
     address: 0x0200
@@ -145,7 +160,7 @@ sensor:
     unit_of_measurement: "Hz"
     accuracy_decimals: 2
   - platform: modbus_controller
-    modbus_controller_id: ${id_prefix}_controller
+    modbus_controller_id: ${id_prefix}_fast_controller
     name: "${name_prefix}Battery Power"
     icon: "mdi:battery-charging"
     id: ${id_prefix}_battery_power
@@ -208,7 +223,7 @@ sensor:
     device_class: temperature
     state_class: measurement
   - platform: modbus_controller
-    modbus_controller_id: ${id_prefix}_controller
+    modbus_controller_id: ${id_prefix}_fast_controller
     name: "${name_prefix}Feed Power"
     icon: "mdi:transmission-tower"
     id: ${id_prefix}_feed_power
@@ -222,7 +237,7 @@ sensor:
     filters:
       - multiply: 10
   - platform: modbus_controller
-    modbus_controller_id: ${id_prefix}_controller
+    modbus_controller_id: ${id_prefix}_fast_controller
     name: "${name_prefix}Load Power"
     icon: "mdi:home-lightning-bolt"
     id: ${id_prefix}_load_power
@@ -236,7 +251,7 @@ sensor:
     filters:
       - multiply: 10
   - platform: modbus_controller
-    modbus_controller_id: ${id_prefix}_controller
+    modbus_controller_id: ${id_prefix}_fast_controller
     name: "${name_prefix}Input Output Power"
     icon: "mdi:swap-vertical"
     id: ${id_prefix}_input_output_power
@@ -250,7 +265,7 @@ sensor:
     filters:
       - multiply: 10
   - platform: modbus_controller
-    modbus_controller_id: ${id_prefix}_controller
+    modbus_controller_id: ${id_prefix}_fast_controller
     name: "${name_prefix}Generation Power"
     icon: "mdi:solar-power"
     id: ${id_prefix}_generation_power
@@ -680,12 +695,10 @@ script:
                   id: ${id_prefix}_command_result
                   state: "No response from inverter"
 
-# Sofar2mqtt sends this heartbeat to keep the inverter awake while it is
-# being controlled. Its exact purpose is undocumented, so it is copied as-is.
 interval:
   # Offline watchdog. ESPHome's modbus_controller on_offline trigger does not
   # fire reliably, so mark the inverter offline ourselves when no read has
-  # succeeded for 20 s: Online turns off, the sensors become unknown instead
+  # succeeded for 60 s (four missed 15 s polls): Online turns off, the sensors become unknown instead
   # of staying frozen at their last value, and a warning is logged.
   - interval: 5s
     then:
@@ -695,7 +708,7 @@ interval:
             id(${id_prefix}_last_ok) = now;
             return;
           }
-          if (now - id(${id_prefix}_last_ok) > 20000 && id(${id_prefix}_online).state) {
+          if (now - id(${id_prefix}_last_ok) > 60000 && id(${id_prefix}_online).state) {
             ESP_LOGW("sofar", "Inverter ${modbus_address} is not responding");
             id(${id_prefix}_online).publish_state(false);
             id(${id_prefix}_state_description).publish_state("Offline");
@@ -734,11 +747,10 @@ interval:
             id(${id_prefix}_inverter_temperature).publish_state(NAN);
             id(${id_prefix}_inverter_heat_sink_temperature).publish_state(NAN);
           }
-  - interval: 9s
-    then:
-      - modbus_client.send:
-          address: ${modbus_address}
-          pdu: [0x49, 0x22, 0x01, 0x22, 0x02]
+  # The Sofar2mqtt 9 s heartbeat (0x49 ...) is no longer sent continuously: in
+  # that project it only flashes a dot on its OLED and clears its RS485 error
+  # message. Our normal reads already prove the link. One is still sent at
+  # boot (below), as Sofar2mqtt does, to wake the inverter.
 
 # After a reboot, re-send the last selected mode (Auto on first boot).
 esphome:
@@ -751,6 +763,9 @@ esphome:
             id: ${id_prefix}_online
             state: true
         - delay: 15s
+        - modbus_client.send:
+            address: ${modbus_address}
+            pdu: [0x49, 0x22, 0x01, 0x22, 0x02]
         - script.execute:
             id: ${id_prefix}_passive_command
             battery_mode: !lambda "return std::string(id(${id_prefix}_battery_mode).current_option().c_str());"
