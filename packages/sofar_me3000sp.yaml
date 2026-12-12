@@ -21,8 +21,11 @@ modbus_controller:
     # so a hung RS485 stack gets a quiet bus in which to recover.
     offline_skip_updates: 3
 
-  # Fast controller: live power values and the running state (which also
-  # feeds the offline watchdog below, so keep its interval well under 60 s).
+  # Fast controller: registers 0x20D..0x215 (battery, feed, load, generation),
+  # which are contiguous so ESPHome reads them in ONE request. Every reply the
+  # inverter sends is a chance to hit its RS485 hang bug, so fewer requests is
+  # better. Battery Power feeds the offline watchdog below, so keep this
+  # interval well under 60 s.
   - id: ${id_prefix}_fast_controller
     address: ${modbus_address}
     modbus_id: modbus1
@@ -44,7 +47,7 @@ binary_sensor:
 
 sensor:
   - platform: modbus_controller
-    modbus_controller_id: ${id_prefix}_fast_controller
+    modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Running State"
     icon: "mdi:state-machine"
     address: 0x0200
@@ -54,25 +57,16 @@ sensor:
     id: ${id_prefix}_running_state
     on_value:
       then:
-       - lambda: |-
-           // Any successful read feeds the offline watchdog (see interval below)
-           id(${id_prefix}_last_ok) = millis();
-           if (!id(${id_prefix}_online).state) {
-             ESP_LOGI("sofar", "Inverter ${modbus_address} is responding again");
-             id(${id_prefix}_online).publish_state(true);
-             // A rebooted inverter forgets its passive-mode command and sits
-             // in standby, so put it back to Auto.
-             id(${id_prefix}_restore_auto).execute();
-           }
        - text_sensor.template.publish:
            id: ${id_prefix}_state_description
            state: !lambda |-
             static const char *const STATES[] = {
               "Wait", "Check", "Normal", "Check Discharge",
               "Discharge", "EPS", "Fault (temporary)", "Fault (permanent)"};
+            if (std::isnan(x)) return std::string("Offline");
             int s = (int) x;
-            if (s >= 0 && s < 8) return STATES[s];
-            return "Unknown (" + std::to_string(s) + ")";
+            if (s >= 0 && s < 8) return std::string(STATES[s]);
+            return std::string("Unknown (") + std::to_string(s) + ")";
   - platform: modbus_controller
     modbus_controller_id: ${id_prefix}_controller
     name: "${name_prefix}Fault Message 1"
@@ -173,8 +167,22 @@ sensor:
     accuracy_decimals: 0
     filters:
       - multiply: 10
+    on_value:
+      then:
+       - lambda: |-
+           // Any successful fast read feeds the offline watchdog (see interval
+           // below). Ignore the NaN the watchdog itself publishes when offline.
+           if (std::isnan(x)) return;
+           id(${id_prefix}_last_ok) = millis();
+           if (!id(${id_prefix}_online).state) {
+             ESP_LOGI("sofar", "Inverter ${modbus_address} is responding again");
+             id(${id_prefix}_online).publish_state(true);
+             // A rebooted inverter forgets its passive-mode command and sits
+             // in standby, so put it back to Auto.
+             id(${id_prefix}_restore_auto).execute();
+           }
   - platform: modbus_controller
-    modbus_controller_id: ${id_prefix}_controller
+    modbus_controller_id: ${id_prefix}_fast_controller
     name: "${name_prefix}Battery Voltage"
     id: ${id_prefix}_battery_voltage
     address: 0x020e
@@ -187,7 +195,7 @@ sensor:
     unit_of_measurement: "V"
     accuracy_decimals: 2
   - platform: modbus_controller
-    modbus_controller_id: ${id_prefix}_controller
+    modbus_controller_id: ${id_prefix}_fast_controller
     name: "${name_prefix}Battery Current"
     id: ${id_prefix}_battery_current
     address: 0x020f
@@ -201,7 +209,7 @@ sensor:
     accuracy_decimals: 2
     icon: "mdi:current-dc"
   - platform: modbus_controller
-    modbus_controller_id: ${id_prefix}_controller
+    modbus_controller_id: ${id_prefix}_fast_controller
     name: "${name_prefix}State of Charge"
     id: ${id_prefix}_state_of_charge
     address: 0x0210
@@ -212,7 +220,7 @@ sensor:
     unit_of_measurement: "%"
     accuracy_decimals: 0
   - platform: modbus_controller
-    modbus_controller_id: ${id_prefix}_controller
+    modbus_controller_id: ${id_prefix}_fast_controller
     name: "${name_prefix}Battery Temperature"
     id: ${id_prefix}_battery_temperature
     address: 0x0211
@@ -473,23 +481,23 @@ sensor:
        - text_sensor.template.publish:
            id: ${id_prefix}_alert_description
            state: !lambda |-
-            std::string message="";
-            int value=(int)x;
-            if ((value & 1)) {
-              message.append("ID81 ");
-            }
-            if ((value & 2)) {
-              message.append("ID82 ");
-            }
-            if ((value & 4)) {
-              message.append("ID83 ");
-            }
-            if ((value & 8)) {
-              message.append("ID84 ");
-            }
-            if ((value & 128)) {
-              message.append("ID85 ");
-            }
+            // Bits 0..3 and 7 are Sofar's alarms (ID81..ID85). Bit 6 and the
+            // meaning of bit 7 are from the Community Edition docs (DSP firmware).
+            // Bits 4 and 5 ("charge/discharge asked and allowed") are normal
+            // status flags, not alerts, so they are not listed here.
+            std::string message;
+            if (std::isnan(x)) return message;   // offline
+            int value = (int) x;
+            auto add = [&](const char *t) {
+              if (!message.empty()) message += ", ";
+              message += t;
+            };
+            if (value & 0x01) add("ID81 Over-temperature load shedding");
+            if (value & 0x02) add("ID82 Over-frequency load shedding");
+            if (value & 0x04) add("ID83 Derated by remote control");
+            if (value & 0x08) add("ID84 Shut down by remote control");
+            if (value & 0x40) add("Charging refused (battery full or limit 0 A)");
+            if (value & 0x80) add("ID85 Discharging refused (battery low or limit 0 A)");
             return message;
 
   - platform: modbus_controller
@@ -671,19 +679,29 @@ script:
                   id(${id_prefix}_command_result).publish_state("Unexpected reply: " + hex);
                   return;
                 }
-                uint8_t status = response[response.size() - 2];
+                // Reply: <byte count 2> <reasons> <result>
+                uint8_t reasons = response[response.size() - 2];
                 uint8_t result = response[response.size() - 1];
                 std::string msg;
                 switch (result) {
                   case 0: msg = "OK"; break;
                   case 1: msg = "Invalid work mode (is the inverter in Passive Mode?)"; break;
-                  case 3: msg = "Inverter busy"; break;
+                  case 2: msg = "Inverter reported a CRC error"; break;
+                  // BUSY is not a refusal: the mode was taken over and takes
+                  // effect when the reason below goes away.
+                  case 3: msg = "Accepted, but the battery cannot follow now"; break;
+                  case 4: msg = "Invalid value or unknown command"; break;
                   default: msg = "Error " + std::to_string(result); break;
                 }
-                if (status & 0x01) msg += ", charge enabled";
-                if (status & 0x02) msg += ", discharge enabled";
-                if (status & 0x04) msg += ", battery full";
-                if (status & 0x08) msg += ", battery empty";
+                // Reason bits 0x01..0x08 are Sofar's; 0x10..0x80 are Community Edition only.
+                if (reasons & 0x01) msg += ", charge enabled";
+                if (reasons & 0x02) msg += ", discharge enabled";
+                if (reasons & 0x04) msg += ", battery full";
+                if (reasons & 0x08) msg += ", battery empty";
+                if (reasons & 0x10) msg += ", charge held (high cell)";
+                if (reasons & 0x20) msg += ", discharge held (low cell)";
+                if (reasons & 0x40) msg += ", battery paused";
+                if (reasons & 0x80) msg += ", soft-charge rest";
                 id(${id_prefix}_command_result).publish_state(msg);
           on_error:
             - lambda: |-
@@ -711,7 +729,7 @@ interval:
           if (now - id(${id_prefix}_last_ok) > 60000 && id(${id_prefix}_online).state) {
             ESP_LOGW("sofar", "Inverter ${modbus_address} is not responding");
             id(${id_prefix}_online).publish_state(false);
-            id(${id_prefix}_state_description).publish_state("Offline");
+            id(${id_prefix}_running_state).publish_state(NAN);
             id(${id_prefix}_fault_message_1).publish_state(NAN);
             id(${id_prefix}_fault_message_2).publish_state(NAN);
             id(${id_prefix}_fault_message_3).publish_state(NAN);
